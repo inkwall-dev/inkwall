@@ -43,7 +43,7 @@ From 0.1.x, upgrade to 0.2.3 (or 0.2.2) first, then to 0.3.0.
 ## Every upgrade
 
 Read the section of the version you upgrade to first, then, for every minor or patch release
-(0.6.0 to 0.6.3 needs nothing more than this):
+(0.6.0 to 0.6.4 needs nothing more than this):
 
 1. Upgrade the chart, with the values you installed it with (`--reset-then-reuse-values` needs
    Helm 3.14 or later):
@@ -83,6 +83,14 @@ If Argo CD or Flux installs the chart, change the chart version in Git instead: 
 [GitOps](gitops.md#installing-the-chart-with-a-gitops-tool).
 
 ## From 0.6.x to 0.7.0
+
+- **A bundle too large holds back the largest shares' changes** instead of every change: the
+  namespaces with the largest share of the bundle (`spec.bundle.namespaceShare`, 25% by default)
+  keep their previous published versions, with `BundleTooLarge` in their status, and the other
+  namespaces' changes are published. `spec.bundle.clusterReserve` (10% by default) keeps part of
+  each limit for cluster rule sets such as the CRS
+  ([GHSA-9wfh-2m97-vrr5](https://github.com/inkwall-dev/inkwall/security/advisories/GHSA-9wfh-2m97-vrr5)).
+  Already in 0.6.4, 0.5.7 and 0.4.6. Watch the `InkwallNamespaceOverShare` alert.
 
 - **Policies the engine can't compile are left out** of the bundle, with `InvalidSpec` or
   `RuleSetsIncompatible` in their status, checked with the rule sets the bundle ships; the other
