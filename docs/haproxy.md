@@ -42,7 +42,7 @@ The samples in [`examples/haproxy`](../examples/haproxy) are the files this guid
 <!-- versions: HAPROXY_CHART_VERSION -->
 The operator protects the Ingresses of the [HAProxy Kubernetes Ingress Controller](https://www.haproxy.com/documentation/kubernetes-ingress/) (`haproxytech/kubernetes-ingress`,
 3.1 to 3.2, and 3.4 and later: its HAProxy must be 3.1 or later; tested with 3.4.1, the chart's
-default, and 3.2.20, chart 1.57.1), installed with nothing about Inkwall. Not
+default, and 3.2.20, chart 1.58.1), installed with nothing about Inkwall. Not
 [HAProxy Ingress](https://haproxy-ingress.github.io/) (`jcmoraisjr/haproxy-ingress`), another controller.
 On 3.1 to 3.2 the operator loads the filter with a backend config snippet; 3.4 dropped snippets,
 so there it loads it with a `Backend` custom resource of the controller's
@@ -300,7 +300,7 @@ controller, then delete it.
 
 <!-- versions: HAPROXY_VERSION -->
 - HAProxy 3.1 or later, whose SPOE speaks SPOP 2.0 through a `mode spop` backend. The samples are
-  tested with HAProxy 3.2.27 (`haproxy:3.2.27`).
+  tested with HAProxy 3.2.28 (`haproxy:3.2.28`).
 - `inkwall-engine`, from the [releases page](https://github.com/inkwall-dev/inkwall/releases), or the image
   `ghcr.io/inkwall-dev/inkwall-engine`.
 
