@@ -35,14 +35,25 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.job_timeout }}
     strategy:
       fail-fast: false
       matrix:
+        # Two operator packages are slow: under -count=10 on the runner,
+        # operator/internal/controller took 4568 s and operator/manager
+        # 5195 s (run 47816511850), so with the rest of the operator in the
+        # same job they hit the 120 minute limit every night. Each of them
+        # has a job of its own, with go test's -timeout at 150 minutes
+        # (about 1.7 times the slower one) and the job's limit 10 minutes
+        # above it for the setup. The other jobs keep 120 and 100 minutes.
+        # Every package keeps -count=10; if they grow past 150 minutes,
+        # lower COUNT for them rather than raise the limit again.
         include:
-          - { name: adapters, packages: ./pkg/adapters/... }
-          - { name: agent and pipeline, packages: ./pkg/agent/... ./pkg/pipeline/... }
-          - { name: operator, packages: ./operator/... }
+          - { name: adapters, packages: ./pkg/adapters/..., job_timeout: 120, go_timeout: 100m }
+          - { name: agent and pipeline, packages: ./pkg/agent/... ./pkg/pipeline/..., job_timeout: 120, go_timeout: 100m }
+          - { name: operator, packages: ./operator/..., except: 'operator/internal/controller$|operator/manager$', job_timeout: 120, go_timeout: 100m }
+          - { name: operator controller, packages: ./operator/internal/controller, job_timeout: 160, go_timeout: 150m }
+          - { name: operator manager, packages: ./operator/manager, job_timeout: 160, go_timeout: 150m }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,9 +62,15 @@ jobs:
         with:
           go-version: '1.27.x'
           check-latest: true
-      - run: make stress-test STRESS_PACKAGES="$PACKAGES"
+      - run: |
+          read -ra want <<<"$PACKAGES"
+          pkgs=$(go list "${want[@]}")
+          [[ -n $EXCEPT ]] && pkgs=$(grep -Ev "$EXCEPT" <<<"$pkgs")
+          make stress-test STRESS_PACKAGES="${pkgs//$'\n'/ }"
         env:
           PACKAGES: ${{ matrix.packages }}
+          EXCEPT: ${{ matrix.except }}
+          STRESS_TIMEOUT: ${{ matrix.go_timeout }}
           COUNT: ${{ inputs.count || '10' }}
           INKWALL_FIT_SEED_BASE: ${{ inputs.fit_seed_base }}
 

@@ -177,7 +177,9 @@ func TestReconcileEventsExported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "inkwall-export-test"}}
+	// A name of its own per run: envtest has no namespace controller, so a
+	// deleted namespace stays, and -count would find it again.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "inkwall-export-test-"}}
 	if err := c.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
