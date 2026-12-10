@@ -28,7 +28,7 @@ func FuzzMessages(f *testing.F) {
 				t.Fatalf("message %d of %d cut (truncated %v)", i, len(msgs), truncated)
 			}
 			lim := Limits{Depth: 8, Fields: 64}
-			fields, _ := Strings(m.Data, lim, nil)
+			fields, ok := Strings(m.Data, lim, nil)
 			if len(fields) > lim.Fields {
 				t.Fatalf("%d fields over the limit", len(fields))
 			}
@@ -38,8 +38,11 @@ func FuzzMessages(f *testing.F) {
 				if fd.Value == "" || !utf8.ValidString(fd.Value) || len(fd.Value) > len(m.Data) {
 					t.Fatalf("field %q = %q, not text from %q", fd.Name, fd.Value, m.Data)
 				}
-				if n := bytes.Count([]byte(fd.Name), []byte(".")); n >= lim.Depth {
-					t.Fatalf("field %q deeper than %d", fd.Name, lim.Depth)
+				// A message past the depth is over the limits (not ok): its
+				// text is still given, one level deeper than the depth read,
+				// so that it is inspected too.
+				if n := bytes.Count([]byte(fd.Name), []byte(".")); n > lim.Depth || (ok && n >= lim.Depth) {
+					t.Fatalf("field %q deeper than %d (ok %v)", fd.Name, lim.Depth, ok)
 				}
 			}
 		}
