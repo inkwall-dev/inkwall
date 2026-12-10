@@ -274,20 +274,26 @@ func testBundleTooLarge(ctx context.Context, t *testing.T, c client.Client) {
 	// that count chunks would see these, and a bundle left too large would
 	// keep every later policy change from being published.
 	// One namespace fills the bundle: this test is about the bundle's
-	// limit, not a namespace's share of it (spec.bundle.namespaceShare).
+	// limit, not a namespace's share of it (spec.bundle.namespaceShare) nor
+	// the part kept for cluster rule sets (spec.bundle.clusterReserve): the
+	// shrunk policy leaves about 10% free, on the reserve's line.
 	share := &wafv1alpha1.InkwallConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(share), share); apierrors.IsNotFound(err) {
-		share.Spec.Bundle.NamespaceShare = 100
+		share.Spec.Bundle.NamespaceShare, share.Spec.Bundle.ClusterReserve = 100, ptr.To(int32(0))
 		if err := c.Create(ctx, share); err != nil {
 			t.Fatal(err)
 		}
 	} else {
-		update(ctx, t, c, share, func(cfg *wafv1alpha1.InkwallConfig) { cfg.Spec.Bundle.NamespaceShare = 100 })
+		update(ctx, t, c, share, func(cfg *wafv1alpha1.InkwallConfig) {
+			cfg.Spec.Bundle.NamespaceShare, cfg.Spec.Bundle.ClusterReserve = 100, ptr.To(int32(0))
+		})
 	}
 	t.Cleanup(func() {
 		cfg := &wafv1alpha1.InkwallConfig{}
-		if err := c.Get(ctx, client.ObjectKey{Name: "default"}, cfg); err == nil && (cfg.Spec.Suspend || cfg.Spec.Bundle.NamespaceShare != 25) {
-			update(ctx, t, c, cfg, func(cfg *wafv1alpha1.InkwallConfig) { cfg.Spec.Suspend, cfg.Spec.Bundle.NamespaceShare = false, 25 })
+		if err := c.Get(ctx, client.ObjectKey{Name: "default"}, cfg); err == nil && (cfg.Spec.Suspend || cfg.Spec.Bundle.NamespaceShare != 25 || cfg.Spec.Bundle.ClusterReserve != nil) {
+			update(ctx, t, c, cfg, func(cfg *wafv1alpha1.InkwallConfig) {
+				cfg.Spec.Suspend, cfg.Spec.Bundle.NamespaceShare, cfg.Spec.Bundle.ClusterReserve = false, 25, nil
+			})
 		}
 		for _, o := range []client.Object{&wafv1alpha1.WAFPolicy{}, &wafv1alpha1.WAFRuleSet{}, &networkingv1.Ingress{}} {
 			if err := c.DeleteAllOf(ctx, o, client.InNamespace("huge")); err != nil {
