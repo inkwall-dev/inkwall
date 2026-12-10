@@ -23,6 +23,7 @@ SEED=${SEED:-$(date +%s)}
 INKWALL_FIT_SEED_BASE=${INKWALL_FIT_SEED_BASE:-$((RANDOM * 32768 + RANDOM))}
 export INKWALL_FIT_SEED_BASE
 HOGS=${HOGS:-2}
+TIMEOUT=${STRESS_TIMEOUT:-100m}
 echo "stress: -shuffle=$SEED -count=$COUNT GOMAXPROCS=2, $HOGS CPU hogs, INKWALL_FIT_SEED_BASE=$INKWALL_FIT_SEED_BASE: $*"
 
 hogs=()
@@ -38,4 +39,4 @@ for _ in $(seq "$HOGS"); do
   hogs+=($!)
 done
 
-GOMAXPROCS=2 go test -race -shuffle="$SEED" -count="$COUNT" -timeout 100m "$@"
+GOMAXPROCS=2 go test -race -shuffle="$SEED" -count="$COUNT" -timeout "$TIMEOUT" "$@"
