@@ -11,5 +11,5 @@
 ^https://www\.cisa\.gov/
 
 # ISO's site answers automated checkers with 403 (bot protection), while the
-# page is there for a browser: run 48352587192's docs-links.
+# page is there for a browser: docs-links run 48355893378.
 ^https://www\.iso\.org/
