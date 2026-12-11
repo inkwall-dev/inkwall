@@ -326,7 +326,7 @@ func TestNewLeaderHoldsEnginesOfStoppedReplicas(t *testing.T) {
 	}
 	rawPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "raw-envoy", Name: "envoy-1"}}
 	// The old replica's Pod, owned by its ReplicaSet.
-	rs := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "inkwall-operator-1", UID: "rs-1", Controller: ptr.To(true)}
+	rs := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "inkwall-operator-1", UID: "rs-1", Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true)}
 	replicaPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "op-b", UID: "op-b", OwnerReferences: []metav1.OwnerReference{rs}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&wafv1alpha1.WAFPolicy{}).WithObjects(p, rawPod, replicaPod).Build()
 	now := time.Now()
@@ -415,7 +415,8 @@ func TestNewLeaderHoldsEnginesOfStoppedReplicas(t *testing.T) {
 	if _, ok := stopped.Data[updatedAtKey]; ok || stopped.Data[enginereport.StoppedAtKey] == "" {
 		t.Errorf("op-b's report not marked stopped: %v", stopped.Data)
 	}
-	if len(stopped.OwnerReferences) != 1 || stopped.OwnerReferences[0].UID != rs.UID {
+	if len(stopped.OwnerReferences) != 1 || stopped.OwnerReferences[0].UID != rs.UID ||
+		stopped.OwnerReferences[0].BlockOwnerDeletion != nil || stopped.OwnerReferences[0].Controller != nil {
 		t.Errorf("op-b's report owners %v, want its ReplicaSet", stopped.OwnerReferences)
 	}
 	if engines, _, _ := ReadEngines(ctx, c, ns, time.Hour, time.Now()); len(engines) != 1 || engines[0].ID != "traefik" {

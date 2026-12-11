@@ -404,7 +404,12 @@ func (p *Publisher) stoppedOwners(ctx context.Context) []metav1.OwnerReference {
 		return nil
 	}
 	if ref := metav1.GetControllerOf(&pod); ref != nil {
-		return []metav1.OwnerReference{*ref}
+		// Neither its controller nor blocking its deletion, as the Pod's
+		// reference: blockOwnerDeletion takes update on
+		// replicasets/finalizers where owner references are enforced
+		// (OpenShift), which the operator doesn't have, so the update
+		// would fail and the report be deleted.
+		return []metav1.OwnerReference{{APIVersion: ref.APIVersion, Kind: ref.Kind, Name: ref.Name, UID: ref.UID}}
 	}
 	return nil
 }
