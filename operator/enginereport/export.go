@@ -45,7 +45,8 @@ type ReplicaSinks struct {
 }
 
 // ReadExport reads the replicas' sinks from their reports in namespace,
-// skipping those not refreshed within stale; sorted by replica. Every
+// skipping those not refreshed within stale and stopped ones; sorted by
+// replica. Every
 // fresh report is listed, a replica that reports no sinks with none.
 func ReadExport(ctx context.Context, c client.Reader, namespace string, stale time.Duration, now time.Time) ([]ReplicaSinks, error) {
 	var list corev1.ConfigMapList
@@ -54,6 +55,9 @@ func ReadExport(ctx context.Context, c client.Reader, namespace string, stale ti
 	}
 	var out []ReplicaSinks
 	for _, cm := range list.Items {
+		if stopped(&cm) {
+			continue
+		}
 		updated, err := time.Parse(time.RFC3339Nano, cm.Data[UpdatedAtKey])
 		if err != nil || now.Sub(updated) > stale {
 			continue

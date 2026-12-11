@@ -11,14 +11,17 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	wafv1alpha1 "github.com/inkwall-dev/inkwall/operator/api/v1alpha1"
+	"github.com/inkwall-dev/inkwall/operator/enginereport"
 )
 
 // Only the engines on the pods that serve a policy's routes count for its
@@ -301,5 +304,180 @@ func TestGoneForKnownPods(t *testing.T) {
 	}
 	if got := v.goneFor("raw-envoy/app", []Engine{old}); len(got) != 1 {
 		t.Errorf("unknown pods: gone %v, want the engine", got)
+	}
+}
+
+// A new leader doesn't forget the engines that haven't reconnected: after a
+// rollout, every old replica has stopped, and no live report lists them;
+// raw Envoy's engine, on backoff, still runs the bundle it last had. Its
+// replica's report is marked stopped, not deleted, and the leader keeps the
+// engines it holds back for the next one, after it deletes that report.
+func TestNewLeaderHoldsEnginesOfStoppedReplicas(t *testing.T) {
+	ctx := context.Background()
+	s := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(s)
+	_ = wafv1alpha1.AddToScheme(s)
+	const ns = "inkwall-system"
+	p := &wafv1alpha1.WAFPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "raw-envoy", Name: "app", Generation: 1}}
+	p.Status.ObservedGeneration = 1
+	p.Status.BundleVersion = 3
+	for _, c := range []string{wafv1alpha1.ConditionAccepted, wafv1alpha1.ConditionProgrammed} {
+		meta.SetStatusCondition(&p.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue, Reason: c, ObservedGeneration: 1})
+	}
+	rawPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "raw-envoy", Name: "envoy-1"}}
+	// The old replica's Pod, owned by its ReplicaSet.
+	rs := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "inkwall-operator-1", UID: "rs-1", Controller: ptr.To(true)}
+	replicaPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "op-b", UID: "op-b", OwnerReferences: []metav1.OwnerReference{rs}}}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&wafv1alpha1.WAFPolicy{}).WithObjects(p, rawPod, replicaPod).Build()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	setReport := func(replica string, at time.Time, engines ...Engine) {
+		t.Helper()
+		data, _ := json.Marshal(engines)
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: reportNamePrefix + replica, Labels: map[string]string{EnginesLabel: "true"}},
+			Data: map[string]string{enginesKey: string(data), updatedAtKey: at.UTC().Format(time.RFC3339Nano)}}
+		if err := c.Create(ctx, cm); err != nil {
+			if err := c.Update(ctx, cm); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	edit := func(version int64) {
+		t.Helper()
+		var got wafv1alpha1.WAFPolicy
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &got); err != nil {
+			t.Fatal(err)
+		}
+		got.Status.BundleVersion = version
+		if err := c.Status().Update(ctx, &got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(r *Reporter, what, want string) {
+		t.Helper()
+		if err := r.report(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var got wafv1alpha1.WAFPolicy
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &got); err != nil {
+			t.Fatal(err)
+		}
+		if cond := meta.FindStatusCondition(got.Status.Conditions, wafv1alpha1.ConditionEnforced); cond == nil || cond.Reason != want {
+			t.Errorf("%s: Enforced %v, want %s", what, cond, want)
+		}
+	}
+	leader := func() *Reporter {
+		return &Reporter{Client: c, Reader: c, Namespace: ns, Stale: 30 * time.Second, Gone: time.Minute, Store: NewStore(), Now: clock}
+	}
+	raw := func(applied uint64) Engine {
+		return Engine{ID: "raw", PodNamespace: "raw-envoy", PodName: "envoy-1", Applied: applied, Replica: "op-b"}
+	}
+	other := func(applied uint64) Engine {
+		return Engine{ID: "traefik", PodNamespace: "traefik", PodName: "traefik-1", Applied: applied}
+	}
+
+	// Raw Envoy's engine is on replica op-b, which publishes it.
+	table := NewTable()
+	table.Connect("pod/raw-envoy/envoy-1", raw(3))
+	pub := &Publisher{Client: c, Reader: c, Namespace: ns, Replica: "op-b", Engines: table, Interval: 10 * time.Millisecond, Refresh: time.Hour,
+		Owner: &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: "op-b", UID: "op-b"}}
+	pubCtx, stopPub := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { _ = pub.Start(pubCtx); close(done) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if engines, _, _ := ReadEngines(ctx, c, ns, time.Minute, time.Now()); len(engines) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			stopPub()
+			t.Fatal("no report from op-b")
+		}
+	}
+	setReport("op-a", now, other(3))
+	check(leader(), "every engine runs it", ReasonEnforced)
+
+	// The rollout: op-b stops; raw Envoy's engine can't reconnect yet. The
+	// other engine reconnects to the new replica op-c and runs the edit.
+	stopPub()
+	<-done
+	edit(4)
+	if err := c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: reportNamePrefix + "op-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	setReport("op-c", now, other(4))
+
+	// The stopped report: no engine in it is connected, for any reader,
+	// one before 0.7.0 too (no updatedAt); it goes with op-b's ReplicaSet.
+	var stopped corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: reportNamePrefix + "op-b"}, &stopped); err != nil {
+		t.Fatalf("op-b's report: %v", err)
+	}
+	if _, ok := stopped.Data[updatedAtKey]; ok || stopped.Data[enginereport.StoppedAtKey] == "" {
+		t.Errorf("op-b's report not marked stopped: %v", stopped.Data)
+	}
+	if len(stopped.OwnerReferences) != 1 || stopped.OwnerReferences[0].UID != rs.UID {
+		t.Errorf("op-b's report owners %v, want its ReplicaSet", stopped.OwnerReferences)
+	}
+	if engines, _, _ := ReadEngines(ctx, c, ns, time.Hour, time.Now()); len(engines) != 1 || engines[0].ID != "traefik" {
+		t.Errorf("connected engines %v, want only traefik", engines)
+	}
+
+	r := leader()
+	check(r, "new leader after the rollout, raw Envoy's engine reconnecting", ReasonEnginesBehind)
+
+	// Past Stale+Gone the leader deletes op-b's report, having kept raw
+	// Envoy's engine; the next leader holds it back from there.
+	now = now.Add(2 * time.Minute)
+	setReport("op-c", now, other(4))
+	check(r, "raw Envoy's engine away past Gone, its pod there", ReasonEnginesBehind)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: reportNamePrefix + "op-b"}, &stopped); !apierrors.IsNotFound(err) {
+		t.Errorf("op-b's report not deleted: %v", err)
+	}
+	check(leader(), "another new leader, raw Envoy's engine still away", ReasonEnginesBehind)
+
+	// Raw Envoy's pod deleted: its engine won't come back.
+	if err := c.Delete(ctx, rawPod); err != nil {
+		t.Fatal(err)
+	}
+	r = leader()
+	check(r, "raw Envoy's pod deleted", ReasonEnforced)
+	if held, _ := r.readHeld(ctx); len(held) != 0 {
+		t.Errorf("held %v, want none", held)
+	}
+
+	// An engine that reports no pod, on a replica that stopped: it holds the
+	// policy back for Gone from then.
+	edit(5)
+	setReport("op-c", now, other(5))
+	setReport("op-d", now, Engine{ID: "solo", ServiceAccount: "solo", Applied: 4})
+	var d corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: reportNamePrefix + "op-d"}, &d); err != nil {
+		t.Fatal(err)
+	}
+	delete(d.Data, updatedAtKey)
+	d.Data[enginereport.StoppedAtKey] = now.UTC().Format(time.RFC3339Nano)
+	if err := c.Update(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(50 * time.Second)
+	setReport("op-c", now, other(5))
+	check(leader(), "new leader, the engine with no pod reconnecting", ReasonEnginesBehind)
+	now = now.Add(11 * time.Second)
+	setReport("op-c", now, other(5))
+	check(leader(), "new leader, the engine with no pod away past Gone", ReasonEnforced)
+
+	// A replica of op-b's name starts again: its report is live, and goes
+	// with its Pod.
+	setReport("op-b", now)
+	pub = &Publisher{Client: c, Reader: c, Namespace: ns, Replica: "op-b", Engines: NewTable(), Interval: time.Hour, Refresh: time.Hour,
+		Owner: &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: "op-b", UID: "op-b-2"}}
+	if err := pub.write(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: reportNamePrefix + "op-b"}, &stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stopped.Data[enginereport.StoppedAtKey]; ok || len(stopped.OwnerReferences) != 1 || stopped.OwnerReferences[0].UID != "op-b-2" {
+		t.Errorf("op-b's report not live again: %v %v", stopped.Data, stopped.OwnerReferences)
 	}
 }

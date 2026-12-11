@@ -28,6 +28,12 @@ const (
 	// UpdatedAtKey is when the replica last wrote it (RFC 3339): a report
 	// not refreshed for long is from a replica that is gone.
 	UpdatedAtKey = "updatedAt"
+	// StoppedAtKey is when the replica stopped (RFC 3339): its engines
+	// were connected then, and reconnect elsewhere. A stopped report has
+	// no UpdatedAtKey, so no reader, an older replica's neither, takes its
+	// engines as connected; the leader learns from it of the engines that
+	// haven't reconnected yet (ReadStopped).
+	StoppedAtKey = "stoppedAt"
 	// LeftOutKey counts the engines left out of a full report.
 	LeftOutKey = "leftOut"
 	// NamePrefix and the replica's pod name name a report.
@@ -67,7 +73,7 @@ type Engine struct {
 }
 
 // Read merges the replicas' reports in namespace, skipping those not
-// refreshed within stale (their replica is gone). An engine listed twice,
+// refreshed within stale (their replica is gone) and stopped ones. An engine listed twice,
 // while it moves between replicas, counts once, with its newest
 // connection: the same engine ID, ServiceAccount and pod, so an engine
 // can't hide another's record by naming its engine ID. They are sorted by
@@ -80,6 +86,9 @@ func Read(ctx context.Context, c client.Reader, namespace string, stale time.Dur
 	}
 	byID := map[string]Engine{} // by key()
 	for _, cm := range list.Items {
+		if stopped(&cm) {
+			continue
+		}
 		updated, err := time.Parse(time.RFC3339Nano, cm.Data[UpdatedAtKey])
 		if err != nil || now.Sub(updated) > stale {
 			continue
@@ -108,6 +117,51 @@ func Read(ctx context.Context, c client.Reader, namespace string, stale time.Dur
 		return strings.Compare(a.key(), b.key())
 	})
 	return engines, leftOut, nil
+}
+
+// Stopped is the report of a replica that stopped: the engines connected
+// to it then.
+type Stopped struct {
+	// Name and ResourceVersion are the report ConfigMap's.
+	Name            string
+	ResourceVersion string
+	At              time.Time
+	Engines         []Engine
+}
+
+// ReadStopped reads the reports in namespace of the replicas that stopped,
+// however long ago: the engines on a replica that stopped reconnect
+// elsewhere, and while one hasn't, it runs the bundle it last had (#675).
+// A new leader learns of them from here: the replica's own leader
+// remembered them, but may have stopped too (a rollout). A report whose
+// time or engines can't be read is listed with neither.
+func ReadStopped(ctx context.Context, c client.Reader, namespace string) ([]Stopped, error) {
+	var list corev1.ConfigMapList
+	if err := c.List(ctx, &list, client.InNamespace(namespace), client.MatchingLabels{Label: "true"}); err != nil {
+		return nil, err
+	}
+	var out []Stopped
+	for _, cm := range list.Items {
+		if !stopped(&cm) {
+			continue
+		}
+		s := Stopped{Name: cm.Name, ResourceVersion: cm.ResourceVersion}
+		if at, err := time.Parse(time.RFC3339Nano, cm.Data[StoppedAtKey]); err == nil {
+			s.At = at
+			if err := json.Unmarshal([]byte(cm.Data[EnginesKey]), &s.Engines); err != nil {
+				s.Engines = nil
+			}
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b Stopped) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// stopped reports whether cm is the report of a replica that stopped.
+func stopped(cm *corev1.ConfigMap) bool {
+	_, ok := cm.Data[StoppedAtKey]
+	return ok
 }
 
 // key identifies an engine across the replicas' reports.

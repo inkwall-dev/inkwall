@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -354,14 +355,58 @@ func (p *Publisher) Start(ctx context.Context) error {
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			// The engines reconnect elsewhere; don't leave them listed here.
-			dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: p.name()}}
-			_ = client.IgnoreNotFound(p.Client.Delete(dctx, cm))
+			p.stop(logger)
 			return nil
 		}
 	}
+}
+
+// stop marks the replica's report stopped: its engines reconnect
+// elsewhere, and are no longer listed as connected. The report stays, so
+// that a new leader still learns of those that haven't reconnected yet,
+// which run the bundle they last had: deleted, after a rollout no report
+// would name them, and a policy whose pods aren't known (raw Envoy, the
+// standalone proxy) would be Enforced by the other engines alone (#675,
+// #695, #922). The leader deletes it once it knows them (Reporter.prune). It no
+// longer goes with the replica's Pod, deleted next, but with the Pod's own
+// owner, its ReplicaSet, so an uninstall still removes it.
+//
+// If it can't be marked, it is deleted, as before.
+func (p *Publisher) stop(logger logr.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var cm corev1.ConfigMap
+	if err := p.Reader.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.name()}, &cm); err != nil {
+		return
+	}
+	// The engines as last published: the gRPC server stops at the same
+	// time, and the table may have lost them already.
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	delete(cm.Data, updatedAtKey)
+	cm.Data[enginereport.StoppedAtKey] = time.Now().UTC().Format(time.RFC3339Nano)
+	cm.OwnerReferences = p.stoppedOwners(ctx)
+	if err := p.Client.Update(ctx, &cm); err != nil {
+		logger.Info("can't mark the engine report stopped: deleting it", "reason", err.Error())
+		_ = client.IgnoreNotFound(p.Client.Delete(ctx, &cm))
+	}
+}
+
+// stoppedOwners are the owners of a stopped report: the controller of the
+// replica's Pod, if it has one; none without an Owner.
+func (p *Publisher) stoppedOwners(ctx context.Context) []metav1.OwnerReference {
+	if p.Owner == nil {
+		return nil
+	}
+	var pod corev1.Pod
+	if err := p.Reader.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Owner.Name}, &pod); err != nil {
+		return nil
+	}
+	if ref := metav1.GetControllerOf(&pod); ref != nil {
+		return []metav1.OwnerReference{*ref}
+	}
+	return nil
 }
 
 // NeedLeaderElection implements LeaderElectionRunnable.
@@ -396,6 +441,11 @@ func (p *Publisher) write(ctx context.Context, engines []Engine, sinks []enginer
 	if err != nil {
 		return err
 	}
+	// A replica of the same name may have stopped (Publisher.stop): the
+	// report is live again, and goes with this Pod.
+	if p.Owner != nil {
+		cm.OwnerReferences = []metav1.OwnerReference{*p.Owner}
+	}
 	cm.Data = reportData(data, left, sinks)
 	return p.Client.Update(ctx, cm)
 }
@@ -420,14 +470,19 @@ func reportData(engines []byte, left int, sinks []enginereport.Sink) map[string]
 // encodeEngines encodes engines as a JSON array of at most limit bytes: the
 // first ones that fit, in order. It returns how many were left out.
 func encodeEngines(engines []Engine, limit int) ([]byte, int, error) {
+	return encodeList(engines, limit)
+}
+
+// encodeList encodes items as encodeEngines does.
+func encodeList[T any](items []T, limit int) ([]byte, int, error) {
 	data := []byte{'['}
-	for i, e := range engines {
+	for i, e := range items {
 		b, err := json.Marshal(e)
 		if err != nil {
 			return nil, 0, err
 		}
 		if len(data)+len(b)+1 > limit {
-			return append(data, ']'), len(engines) - i, nil
+			return append(data, ']'), len(items) - i, nil
 		}
 		if i > 0 {
 			data = append(data, ',')
@@ -443,7 +498,12 @@ func ReadEngines(ctx context.Context, c client.Reader, namespace string, stale t
 	if err != nil {
 		return nil, 0, err
 	}
-	engines = make([]Engine, len(reported))
+	return fromReport(reported), leftOut, nil
+}
+
+// fromReport converts engines as reported.
+func fromReport(reported []enginereport.Engine) []Engine {
+	engines := make([]Engine, len(reported))
 	for i, e := range reported {
 		engines[i] = Engine{
 			ID: e.ID, ServiceAccount: e.ServiceAccount, PodNamespace: e.PodNamespace, PodName: e.PodName,
@@ -452,5 +512,5 @@ func ReadEngines(ctx context.Context, c client.Reader, namespace string, stale t
 			Replica: e.Replica, ConnectedAt: e.ConnectedAt,
 		}
 	}
-	return engines, leftOut, nil
+	return engines
 }
