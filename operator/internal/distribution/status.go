@@ -373,20 +373,20 @@ type Reporter struct {
 	// doesn't know the engines that were on the old one.
 	seen map[string]seenEngine
 	// held: the engines disconnected holds back, as of the last report;
-	// heldData: as last written to heldEnginesName (keepHeld).
+	// heldData: as last written to HeldEnginesName (keepHeld).
 	held      []heldEngine
 	heldData  string
 	heldKept  bool
 	lastPrune time.Time
 }
 
-// heldEnginesName is the ConfigMap in which the leader keeps the engines
+// HeldEnginesName is the ConfigMap in which the leader keeps the engines
 // that hold policies back while they are away (Reporter.disconnected), so
 // that the next leader holds them back too: no replica's report lists them
 // any more. It has no report label: they aren't connected.
-const heldEnginesName = "inkwall-held-engines"
+const HeldEnginesName = "inkwall-held-engines"
 
-// heldEngine is an engine in heldEnginesName: as last reported, and when.
+// heldEngine is an engine in HeldEnginesName: as last reported, and when.
 type heldEngine struct {
 	Engine   Engine    `json:"engine"`
 	LastSeen time.Time `json:"lastSeen"`
@@ -499,7 +499,7 @@ func (r *Reporter) seed(ctx context.Context, served servedView, gone time.Durati
 // kept none, or they can't be read (a leader before 0.7.0 keeps none).
 func (r *Reporter) readHeld(ctx context.Context) ([]heldEngine, error) {
 	var cm corev1.ConfigMap
-	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: heldEnginesName}, &cm)
+	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: HeldEnginesName}, &cm)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -513,7 +513,7 @@ func (r *Reporter) readHeld(ctx context.Context) ([]heldEngine, error) {
 	return held, nil
 }
 
-// keepHeld writes the engines held back to heldEnginesName when they
+// keepHeld writes the engines held back to HeldEnginesName when they
 // changed. An engine's record doesn't change while it is away, so this is
 // written when one goes away or stops holding back, not at every report.
 func (r *Reporter) keepHeld(ctx context.Context) error {
@@ -530,7 +530,7 @@ func (r *Reporter) keepHeld(ctx context.Context) error {
 		log.FromContext(ctx).Info("too many engines held back to keep them all for the next leader", "engines", len(held), "leftOut", left)
 	}
 	var cm corev1.ConfigMap
-	key := types.NamespacedName{Namespace: r.Namespace, Name: heldEnginesName}
+	key := types.NamespacedName{Namespace: r.Namespace, Name: HeldEnginesName}
 	err = r.Reader.Get(ctx, key, &cm)
 	switch {
 	case apierrors.IsNotFound(err) && len(held) == 0:
