@@ -424,7 +424,9 @@ knows), and `Ready=False`. `Enforced` reports the engines: `True`, `every engine
 later`, once Envoy's engines run the policy. The operator doesn't know Envoy's pods, so an engine
 that isn't connected counts while its pod exists, however long it is away (it reports its pod from
 `POD_NAME` and `POD_NAMESPACE`, as in the sample; without them, for 2 minutes after it disconnects):
-a policy edited meanwhile stays `EnginesBehind` until that engine reconnects and runs it.
+a policy edited meanwhile stays `EnginesBehind` until that engine reconnects and runs it. That
+holds across a rollout of the operator too: a new leader learns of the engines that haven't
+reconnected yet.
 
 ```sh
 kubectl -n raw-envoy get wafpolicy app -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'

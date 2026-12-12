@@ -36,7 +36,8 @@ import (
 // them (or their namespace) doesn't wait for an operator that is gone. Last,
 // it deletes what the operator created for itself and the engines outside
 // the chart: the trust ConfigMaps in the proxy namespaces, the bundle grant,
-// the engine reports and the leader Lease. The bundle Secrets are kept.
+// the engine reports, the engines the leader held back and the leader Lease.
+// The bundle Secrets are kept.
 func Unwire(ctx context.Context, c client.Client, namespace, deployment string, logger *slog.Logger) error {
 	// 1. Stop the operator: running, it would wire the routes again. A
 	// draining replica still runs its controllers, so wait for its pods.
@@ -114,8 +115,9 @@ var managedBy = client.MatchingLabels{"app.kubernetes.io/managed-by": "inkwall-o
 // cleanUp deletes the trust ConfigMaps (the operator's, labelled, in any
 // namespace: a user's own is kept; HAProxy's agent ConfigMap stays, as the
 // controller's running pods mount it and couldn't restart a container
-// without it), the engine reports, the bundle grant
-// and the leader Lease.
+// without it), the engine reports, stopped ones too, the engines the leader
+// held back (distribution.HeldEnginesName), the bundle grant and the leader
+// Lease.
 func cleanUp(ctx context.Context, c client.Client, namespace string, logger *slog.Logger) error {
 	var cms corev1.ConfigMapList
 	if err := c.List(ctx, &cms, managedBy); err != nil {
@@ -129,6 +131,7 @@ func cleanUp(ctx context.Context, c client.Client, namespace string, logger *slo
 		case cm.Name == injection.TrustConfigMap:
 			trust++
 		case report && cm.Namespace == namespace:
+		case cm.Name == distribution.HeldEnginesName && cm.Namespace == namespace:
 		default:
 			continue
 		}
