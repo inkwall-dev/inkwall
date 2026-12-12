@@ -151,8 +151,9 @@ func TestGRPCMessagesNestedGroups(t *testing.T) {
 	start := time.Now()
 	v := messagesPipeline(t, pipeline.ModeBlock, true).Check(context.Background(),
 		grpcCall("/shop.Catalog/Search", "application/grpc", body, "Grpc-Encoding", "gzip"))
-	// Far above what the reading takes, even with -race.
-	if d := time.Since(start); d > 5*time.Second {
+	// Far above what the reading takes, even with -race on a busy runner
+	// (5 seconds was seen), and far below the quadratic reading's 49.
+	if d := time.Since(start); d > 15*time.Second {
 		t.Errorf("read in %v", d)
 	}
 	if v.Action != pipeline.ActionDeny || v.Reason != pipeline.ReasonOversize {
