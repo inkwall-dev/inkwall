@@ -98,7 +98,20 @@ proxy_pod() {
 proxy_code() {
   "${KUBECTL[@]}" -n "$NS" exec probe -- curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Host: $(proxy_host "$1")" "http://$(proxy_ip "$1")$2" || true
 }
-proxy_is() { [[ $(proxy_code "$2" "$3") == "$1" ]]; }
+# proxy_answer PROXY PATH: proxy_code, tried again while no answer came
+# (000: the Service's endpoints still list a pod a restart is replacing),
+# up to 6 times; any answer is the verdict, so an attack let through is
+# never retried away.
+proxy_answer() {
+  local code i
+  for ((i = 0; i < 6; i++)); do
+    code=$(proxy_code "$1" "$2")
+    [[ $code == 000 || -z $code ]] || break
+    sleep 1
+  done
+  echo "$code"
+}
+proxy_is() { [[ $(proxy_answer "$2" "$3") == "$1" ]]; }
 # proxy_engine PROXY: its pods' engine image (the native sidecar the Pod
 # webhook injects, or the sample's), one per pod not being deleted.
 proxy_engine() {
