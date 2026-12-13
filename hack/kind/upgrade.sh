@@ -9,7 +9,9 @@
 # policy Accepted and Programmed, with the CRDs at the new version;
 # `helm rollback` to the last release, as docs/upgrading.md says, keeps them
 # protected too; then, upgraded again, `helm uninstall` leaves the routes as
-# they were before Inkwall wired them.
+# they were before Inkwall wired them. The HAProxy Kubernetes Ingress
+# Controller, Istio's ingress gateway and raw Envoy are protected through it
+# all too (hack/kind/upgrade-proxies.sh, from 0.4.0, which supports them).
 #
 # A probe in the cluster sends attacks and benign requests through Traefik
 # and Envoy Gateway all along. An attack that reaches the app fails the test at once. A
@@ -27,7 +29,7 @@
 # Runs on a kind cluster without Inkwall installed, since it installs a
 # release of its own: UPGRADE_CLUSTER, created if needed (at
 # KIND_NODE_IMAGE, if set) and then deleted afterwards (KEEP=1 keeps it and the test's objects). Needs network access
-# to ghcr.io and Traefik's chart repository.
+# to ghcr.io and the proxies' chart repositories.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -73,6 +75,9 @@ SQLI='/?id=1%27%20OR%20%271%27%3D%271'
 # eventually retries for up to 2 minutes.
 EVENTUALLY_TRIES=240
 . hack/kind/lib.sh
+. hack/kind/proxies.sh
+# shellcheck source=hack/kind/upgrade-proxies.sh
+. hack/kind/upgrade-proxies.sh
 
 created=false
 if ! kind get clusters | grep -x "$CLUSTER" >/dev/null; then
@@ -80,10 +85,15 @@ if ! kind get clusters | grep -x "$CLUSTER" >/dev/null; then
   created=true
 fi
 cleanup() {
-  if [[ ${KEEP:-} == 1 ]]; then return; fi
+  if [[ ${KEEP:-} == 1 ]]; then
+    rm -rf "$proxies_work"
+    return
+  fi
   if $created; then
     kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+    rm -rf "$proxies_work"
   else
+    proxies_cleanup
     # With the unwire hook, so nothing waits on the operator's finalizer.
     "${HELM[@]}" -n "$OPERATOR_NS" uninstall inkwall --wait --timeout 3m >/dev/null 2>&1 ||
       "${HELM[@]}" -n "$OPERATOR_NS" uninstall inkwall --no-hooks >/dev/null 2>&1 || true
@@ -155,6 +165,8 @@ if $eg; then
     --wait --timeout 5m >/dev/null
   ok "Envoy Gateway installed"
 fi
+proxies_before_inkwall
+PROXY_NAMESPACES+=$(proxies_namespaces)
 
 echo "== install $FROM_VERSION"
 # From 0.2.2 and 0.1.5, only pods in injection.proxyNamespaces get the
@@ -167,6 +179,25 @@ fi
   --namespace "$OPERATOR_NS" --create-namespace --wait --timeout 5m >/dev/null
 "${KUBECTL[@]}" -n "$OPERATOR_NS" rollout status deployment/inkwall-operator --timeout=180s >/dev/null
 ok "chart $FROM_VERSION installed"
+# The Pod webhook fails open: a Traefik pod created before it answers
+# starts without the engine (PendingRestart) and Traefik then answers 500.
+# Ready replicas aren't enough (seen once, #947): wait until a dry-run
+# Traefik pod in its namespace gets the engine.
+"${KUBECTL[@]}" create namespace "$TRAEFIK_NS" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
+webhook_injects() {
+  "${KUBECTL[@]}" -n "$TRAEFIK_NS" create --dry-run=server -o jsonpath='{.spec.initContainers[?(@.name=="inkwall-engine")].image}' -f - <<YAML | grep -q .
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: webhook-check-
+  labels: {app.kubernetes.io/name: traefik}
+spec:
+  containers:
+    - name: traefik
+      image: traefik
+YAML
+}
+eventually "the Pod webhook injects the engine into Traefik's namespace" webhook_injects
 
 # Traefik, then the app behind it: an Ingress and an IngressRoute, each
 # with a Middleware of the user's, which must outlive Inkwall's wiring.
@@ -258,6 +289,7 @@ spec:
   rules: [{backendRefs: [{name: web, port: 8080}]}]
 YAML
 fi
+proxies_setup
 # The probe: while /tmp/run exists, it sends an attack and a benign request
 # to the Ingress and an attack to the IngressRoute, through Traefik's
 # Service (no port-forward, which a Traefik restart would break), and an
@@ -451,6 +483,7 @@ fi
 check "benign traffic passes" status_is 200 "$HOST" /products/42
 check "the user's Middleware applies" user_header "$HOST"
 wiring_before=$(wiring)
+proxies_protect
 
 # probe_start / probe_stop NAME MAX_GAP [MAX_ENVOY_GAP]: start and stop
 # the probe; probe_stop checks what it saw, with MAX_ENVOY_GAP (MAX_GAP by
@@ -552,11 +585,13 @@ upgrade() {
     --set engine.image.tag="${ENGINE_IMAGE##*:}" \
     --set engine.image.pullPolicy=Never \
     --set rbac.integrations.traefik=auto --set rbac.integrations.envoyGateway=auto --set rbac.integrations.istio=auto --set rbac.integrations.istioIngress=auto \
+    --set rbac.integrations.haproxy=auto \
     --wait --timeout 5m >/dev/null
 }
 
 echo "== helm upgrade to $CHART"
 probe_start
+proxies_probe_start
 sleep 5
 # Traefik runs in a namespace of its own, not one of the default proxy
 # namespaces: without it listed, the upgrade stops (its pods run the
@@ -587,6 +622,7 @@ if $eg; then eventually "Envoy's pods have the new engine" envoy_engine_is "$ENG
 # what it would, with the probe still running.
 sleep 30
 probe_stop "through the upgrade" "$MAX_UPGRADE_GAP" "$MAX_ENVOY_GAP"
+proxies_probe_stop "through the upgrade" "$MAX_UPGRADE_GAP" "$MAX_UPGRADE_GAP"
 
 # Each CRD is the chart's: the same spec as files/crds (a server-side diff,
 # empty), labelled with the new chart.
@@ -601,12 +637,20 @@ crds_new() {
 }
 check "the CRDs are the new chart's ($chart_label)" crds_new
 # rbac.integrations auto: the cluster serves Traefik's API group, and
-# Envoy Gateway's when it is installed, not Istio's (either API).
+# Envoy Gateway's, Istio's (both its APIs) and HAProxy's when they are
+# installed.
+# role_is ROLE INSTALLED: the integration's ClusterRole exists if INSTALLED.
+role_is() {
+  local has=false
+  if "${KUBECTL[@]}" get clusterrole "inkwall-operator-$1"; then has=true; fi
+  [[ $has == "$2" ]]
+}
 integration_roles() {
-  "${KUBECTL[@]}" get clusterrole inkwall-operator-traefik &&
-    if $eg; then "${KUBECTL[@]}" get clusterrole inkwall-operator-envoy-gateway; else ! "${KUBECTL[@]}" get clusterrole inkwall-operator-envoy-gateway; fi &&
-    ! "${KUBECTL[@]}" get clusterrole inkwall-operator-istio &&
-    ! "${KUBECTL[@]}" get clusterrole inkwall-operator-istio-ingress
+  local istio=false haproxy=false
+  if has_proxy istio-ingress; then istio=true; fi
+  if has_proxy haproxy; then haproxy=true; fi
+  role_is traefik true && role_is envoy-gateway "$eg" && role_is istio "$istio" &&
+    role_is istio-ingress "$istio" && role_is haproxy "$haproxy"
 }
 check "only the installed proxies' integration roles are granted (auto)" integration_roles
 same_wiring() { [[ $(wiring) == "$wiring_before" ]]; }
@@ -628,16 +672,22 @@ check "the attack is blocked on the Ingress" status_is 403 "$HOST" "$SQLI"
 check "the attack is blocked on the IngressRoute" status_is 403 "$ROUTE_HOST" "$SQLI"
 if $eg; then check "the attack is blocked on the HTTPRoute" status_is 403 "$EG_HOST" "$SQLI"; fi
 check "benign traffic passes" status_is 200 "$HOST" /products/42
+proxies_verdicts "after the upgrade"
 
-# Traefik restarted: its new pod gets the new engine from the new operator.
+# Traefik restarted: its new pod gets the new engine from the new operator;
+# so do the HAProxy controller's and Istio's ingress gateway's.
 echo "== Traefik restarted onto the new engine"
 probe_start
+proxies_probe_start
 sleep 5
 "${KUBECTL[@]}" -n "$TRAEFIK_NS" rollout restart deployment/traefik-e2e >/dev/null
 "${KUBECTL[@]}" -n "$TRAEFIK_NS" rollout status deployment/traefik-e2e --timeout=180s >/dev/null
 eventually "Traefik's pod has the new engine" engine_image_is "$ENGINE_IMAGE"
+proxies_restart "$ENGINE_IMAGE"
 sleep 15
 probe_stop "through the Traefik restart" "$MAX_RESTART_GAP"
+proxies_probe_stop "through their restart" "$MAX_RESTART_GAP" "$MAX_UPGRADE_GAP"
+proxies_verdicts "on the new engine"
 check "the wiring is unchanged, not duplicated" same_wiring
 eventually "Inkwall's Middleware calls the engine, with trustForwardHeader off and bodies forwarded" operator_middleware
 eventually "the policy is Accepted, Programmed and Ready" accepted_programmed
@@ -647,6 +697,7 @@ eventually "the user's Middleware still applies" user_header "$HOST"
 # HTTPRoute), so roll back, then restart Traefik onto the older engine.
 echo "== helm rollback to $FROM_VERSION"
 probe_start
+proxies_probe_start
 sleep 5
 # Helm 4 applies server-side: a release before 0.5.0 renders the Pod
 # webhooks' failurePolicy as Ignore, which the operator owns (Fail while a
@@ -664,6 +715,7 @@ eventually "every operator replica runs the $FROM_VERSION image" operator_image_
 if $eg; then eventually "Envoy's pods have the $FROM_VERSION engine again" envoy_engine_is "ghcr.io/inkwall-dev/inkwall-engine:$FROM_VERSION"; fi
 sleep 30
 probe_stop "through the rollback" "$MAX_UPGRADE_GAP" "$MAX_ENVOY_GAP"
+proxies_probe_stop "through the rollback" "$MAX_UPGRADE_GAP" "$MAX_UPGRADE_GAP"
 release_chart_is() { "${HELM[@]}" -n "$OPERATOR_NS" list --filter '^inkwall$' -o json | grep -F "\"chart\":\"inkwall-$1\"" >/dev/null; }
 check "the release is back on chart $FROM_VERSION" release_chart_is "$FROM_VERSION"
 # 0.3.0 added a ClusterRole per integration: rolling back to an older
@@ -693,13 +745,18 @@ check "the attack is blocked on the Ingress" status_is 403 "$HOST" "$SQLI"
 check "the attack is blocked on the IngressRoute" status_is 403 "$ROUTE_HOST" "$SQLI"
 if $eg; then check "the attack is blocked on the HTTPRoute" status_is 403 "$EG_HOST" "$SQLI"; fi
 check "benign traffic passes" status_is 200 "$HOST" /products/42
+proxies_verdicts "after the rollback"
 probe_start
+proxies_probe_start
 sleep 5
 "${KUBECTL[@]}" -n "$TRAEFIK_NS" rollout restart deployment/traefik-e2e >/dev/null
 "${KUBECTL[@]}" -n "$TRAEFIK_NS" rollout status deployment/traefik-e2e --timeout=180s >/dev/null
 eventually "Traefik's pod has the $FROM_VERSION engine again" engine_image_is "ghcr.io/inkwall-dev/inkwall-engine:$FROM_VERSION"
+proxies_restart "ghcr.io/inkwall-dev/inkwall-engine:$FROM_VERSION"
 sleep 15
 probe_stop "through the Traefik restart after the rollback" "$MAX_RESTART_GAP"
+proxies_probe_stop "through their restart after the rollback" "$MAX_RESTART_GAP" "$MAX_UPGRADE_GAP"
+proxies_verdicts "on the $FROM_VERSION engine again"
 check "the wiring is unchanged, not duplicated" same_wiring
 eventually "the policy is Accepted, Programmed and Ready" accepted_programmed
 eventually "the user's Middleware still applies" user_header "$HOST"
@@ -723,6 +780,12 @@ if $eg; then
   eventually "Envoy's pods have the new engine" envoy_engine_is "$ENGINE_IMAGE"
   eventually "the attack is blocked on the HTTPRoute" status_is 403 "$EG_HOST" "$SQLI"
 fi
+proxies_verdicts "after the upgrade again"
+# The injected proxies restarted onto the new engine again, and raw Envoy's
+# engine updated by its user.
+proxies_restart "$ENGINE_IMAGE"
+raw_envoy_engine "$ENGINE_IMAGE"
+proxies_verdicts "after the upgrade again, on the new engine"
 
 echo "== helm uninstall"
 if "${HELM[@]}" uninstall inkwall --namespace "$OPERATOR_NS" --wait --timeout 5m >/dev/null; then
@@ -747,6 +810,7 @@ if $eg; then
   eventually "the HTTPRoute is served (uninspected)" status_is 200 "$EG_HOST" "$SQLI"
 fi
 eventually "the user's Middleware still applies" user_header "$HOST"
+proxies_uninstalled
 
 if [[ $failures -gt 0 ]]; then
   echo "$failures check(s) failed; operator logs:"

@@ -18,7 +18,8 @@
 #   - no operator container was OOMKilled (the peak RSS is reported), its
 #     buffer full;
 #   - the full buffer's drops are counted
-#     (inkwall_operator_events_export_dropped_total{reason="buffer_full"});
+#     (inkwall_operator_events_export_dropped_total{reason="buffer_full"},
+#     its growth over the run, across operator restarts);
 #   - the engines drop nothing (inkwall_operator_engine_events_dropped_total,
 #     what they report, its growth outside chaos): a down sink never slows
 #     them;
@@ -138,8 +139,15 @@ export_summary() {
     violation export "the sink never came back within the run (phase $export_phase): run longer than 3 x SOAK_EXPORT_DOWN_FOR"
     return
   fi
-  if (($(jq -r .bufferFull <<<"$last") > 0)); then
-    ok "export: the full buffer's drops are counted ($(jq -r .bufferFull <<<"$last") events)"
+  # The drops over the run: the counter's growth between samples, its value
+  # where it went back (an operator restarted by chaos starts at 0).
+  local full
+  full=$(jq -s '[range(1; length) as $i | .[$i - 1] as $p | .[$i] as $s |
+      select(($p.bufferFull | length) > 0 and ($s.bufferFull | length) > 0) |
+      ($p.bufferFull | tonumber) as $a | ($s.bufferFull | tonumber) as $b |
+      if $b >= $a then $b - $a else $b end] | add // 0' "$OUT/export.jsonl")
+  if ((full > 0)); then
+    ok "export: the full buffer's drops are counted ($full events over the run)"
   else
     violation export "the sink was down $SOAK_EXPORT_DOWN_FOR, but no event was dropped for a full buffer: none counted"
   fi

@@ -27,6 +27,7 @@ SQLI='/?id=1%27%20OR%20%271%27%3D%271'
 # eventually retries for up to 2 minutes.
 EVENTUALLY_TRIES=240
 . hack/kind/lib.sh
+. hack/kind/proxies.sh
 
 if ! "${KUBECTL[@]}" -n "$OPERATOR_NS" get deployment/inkwall-operator >/dev/null 2>&1; then
   echo "the operator is not installed: run make kind-operator first" >&2
@@ -44,23 +45,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The sample, with this checkout's engine image and one Envoy replica.
-cat >"$work/kustomization.yaml" <<YAML
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources: [$(realpath --relative-to="$work" examples/raw-envoy)]
-images: [{name: ghcr.io/inkwall-dev/inkwall-engine, newName: ${IMAGE%:*}, newTag: ${IMAGE##*:}}]
-replicas: [{name: envoy, count: 1}]
-YAML
-
-# The trust ConfigMap, as the guide creates it.
-"${KUBECTL[@]}" create namespace "$NS" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
-key() { "${KUBECTL[@]}" -n "$OPERATOR_NS" get secret inkwall-bundle-signing-key -o jsonpath="{.data.$1}" | base64 -d; }
-"${KUBECTL[@]}" -n "$OPERATOR_NS" get secret inkwall-operator-webhook-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >"$work/ca.crt"
-key 'trusted-keys\.pub' >"$work/trusted-keys.pub"
-if [[ ! -s $work/trusted-keys.pub ]]; then key 'ed25519\.pub' >"$work/trusted-keys.pub"; fi
-"${KUBECTL[@]}" -n "$NS" create configmap inkwall-trust --from-file="$work/ca.crt" --from-file="$work/trusted-keys.pub" \
-  --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
+# The sample, with this checkout's engine image and one Envoy replica, and
+# the trust ConfigMap, as the guide creates it.
+raw_envoy_kustomization "$work" "$IMAGE"
+raw_envoy_trust "$NS" "$work"
 
 "${KUBECTL[@]}" apply -k "$work" >/dev/null
 if "${KUBECTL[@]}" -n "$NS" rollout status deployment/envoy --timeout=180s >/dev/null &&
