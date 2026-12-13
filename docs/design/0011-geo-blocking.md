@@ -719,7 +719,7 @@ all (they report it in their heartbeats, which reach the leader through the engi
 engine still on the previous table during an update enforces geo with it
 ([§4.3](#43-the-bundle-pins-the-table)) and doesn't count, so the condition doesn't flap at every
 database update. The message says which: "no country database: set InkwallConfig
-spec.geo.database", or "2 of 6 engines have no country table (first: …)". `Accepted` stays `True`: the policy is valid, and it will be enforced once the
+spec.geo.database", or "some engines have no country table (first: …)". `Accepted` stays `True`: the policy is valid, and it will be enforced once the
 table arrives. `EnginesOutdated` ([§2.5](#25-older-engines)) takes precedence.
 
 A policy with `spec.geo` but no database configured gets one Warning Event when its `Enforced`
