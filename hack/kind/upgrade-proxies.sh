@@ -290,7 +290,24 @@ YAML
   for p in "${proxies[@]}"; do
     eventually "${PROXY_NAME[$p]}'s pods have the $FROM_VERSION engine" proxy_engine_is "$p" "ghcr.io/inkwall-dev/inkwall-engine:$FROM_VERSION"
   done
+  # Programmed only once the operator's probe has proven the filter on
+  # every pod: one 403 through the Service shows only one pod, and each
+  # controller pod reloads on its own, seconds apart, so the probe that
+  # starts next could reach a pod that serves the route unfiltered yet.
+  for p in "${proxies[@]}"; do
+    [[ $p != raw-envoy ]] || continue
+    eventually "${PROXY_NAME[$p]}'s policy is Accepted, Programmed and Ready" proxy_policy_programmed "$p"
+  done
   proxies_verdicts "$FROM_VERSION" eventually
+}
+
+# proxy_policy_programmed PROXY: the policy web in the proxy's namespace is
+# Accepted, Programmed and Ready.
+proxy_policy_programmed() {
+  local c
+  c=$("${KUBECTL[@]}" -n "$(proxy_ns "$1")" get wafpolicy web \
+    -o jsonpath='{range .status.conditions[?(@.type=="Accepted")]}{.status}{end}/{range .status.conditions[?(@.type=="Programmed")]}{.status}{end}/{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null) || return 1
+  [[ $c == True/True/True ]]
 }
 
 # proxies_verdicts WHEN [check|eventually]: on each proxy's route, the
