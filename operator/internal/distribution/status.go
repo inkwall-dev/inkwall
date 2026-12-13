@@ -534,6 +534,8 @@ func (r *Reporter) keepHeld(ctx context.Context) error {
 	err = r.Reader.Get(ctx, key, &cm)
 	switch {
 	case apierrors.IsNotFound(err) && len(held) == 0:
+		// Nothing held, nothing to keep: not an error (#964).
+		err = nil
 	case apierrors.IsNotFound(err):
 		cm = corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name,
