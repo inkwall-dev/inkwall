@@ -185,7 +185,7 @@ ok "chart $FROM_VERSION installed"
 # Traefik pod in its namespace gets the engine.
 "${KUBECTL[@]}" create namespace "$TRAEFIK_NS" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
 webhook_injects() {
-  "${KUBECTL[@]}" -n "$TRAEFIK_NS" create --dry-run=server -o jsonpath='{.spec.initContainers[?(@.name=="inkwall-engine")].image}' -f - <<YAML | grep -q .
+  "${KUBECTL[@]}" -n "$TRAEFIK_NS" create --dry-run=server -o jsonpath='{.spec.initContainers[?(@.name=="inkwall-engine")].image}' -f - <<YAML | grep . >/dev/null
 apiVersion: v1
 kind: Pod
 metadata:

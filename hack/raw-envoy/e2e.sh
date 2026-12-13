@@ -99,7 +99,7 @@ post_is() { [[ $(code -X POST --data "$3" "http://127.0.0.1:$PORT$2") == "$1" ]]
 ready() { [[ $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ADMIN_PORT/readyz") == 200 ]]; }
 # event PATH: the engine's last security event for PATH.
 event() { docker logs "$NAME-engine" 2>/dev/null | grep '"security event"' | grep -F "\"path\":\"$1\"" | tail -1; }
-event_has() { event "$1" | grep -qF "$2"; }
+event_has() { event "$1" | grep -F "$2" >/dev/null; }
 
 cleanup() {
   if [[ ${KEEP:-} == 1 ]]; then return; fi
@@ -226,7 +226,7 @@ responses_config() {
 # one makes it leak a MySQL error, which the request rules don't mind.
 LEAK='X-Debug: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version'
 leak_is() { [[ $(code -H "$LEAK" "http://127.0.0.1:$PORT$2") == "$1" ]]; }
-body_lacks() { ! curl -s -H "Host: $HOST" -H "$LEAK" "http://127.0.0.1:$PORT$1" | grep -qF 'SQL syntax'; }
+body_lacks() { ! curl -s -H "Host: $HOST" -H "$LEAK" "http://127.0.0.1:$PORT$1" | grep -F 'SQL syntax' >/dev/null; }
 
 echo "== responses, block mode (envoy.yaml, --inspect-responses)"
 for f in envoy.yaml envoy-detect.yaml; do
@@ -296,7 +296,7 @@ start_engine --listen=unix:/var/run/inkwall/extproc.sock --mode=block --inspect-
 sse() { curl -sN --max-time 10 -H "Host: $HOST" "http://127.0.0.1:$PORT$1" || true; }
 clean_stream() { [[ $(sse /sse) == $'data: hello\n\ndata: world' ]]; }
 eventually "a clean stream passes whole" clean_stream
-leak_cut() { ! sse /sse-leak | grep -qF 'SQL syntax'; }
+leak_cut() { ! sse /sse-leak | grep -F 'SQL syntax' >/dev/null; }
 check "a stream with a leaking event: the leak never reaches the client" leak_cut
 eventually "the leaking event is logged as a response deny" event_has /sse-leak '"phase":"response"'
 check "with its index in the stream" event_has /sse-leak '"stream_event":2'
@@ -333,9 +333,9 @@ collect_ok() { [[ $(grpcecho_out collect hello world again) == $'3 messages\nOK'
 eventually "a clean client stream passes: 3 messages, OK" collect_ok
 collect_denied() { [[ $(grpcecho_out collect one two "$GRPC_SQLI" four) == PermissionDenied ]]; }
 check "a client stream with an attack in its third message: PermissionDenied" collect_denied
-server_got() { docker logs "$NAME-grpc" 2>&1 | grep -qF "got: $1"; }
+server_got() { docker logs "$NAME-grpc" 2>&1 | grep -F "got: $1" >/dev/null; }
 check "the messages before it reached the server" server_got two
-never_got() { ! docker logs "$NAME-grpc" 2>&1 | grep -qF -e "$GRPC_SQLI" -e 'got: four'; }
+never_got() { ! docker logs "$NAME-grpc" 2>&1 | grep -F -e "$GRPC_SQLI" -e 'got: four' >/dev/null; }
 check "the attack, and what followed it, never did" never_got
 eventually "the denied message is logged with its index" event_has /inkwall.test.Echo/Collect '"stream_event":3'
 # A bidirectional call: the client sends each message only after the
@@ -403,7 +403,7 @@ memlimit_line() {
   docker run -d --name "$NAME-memlimit" --network "$NAME" --read-only --tmpfs /tmp "$@" \
     "$IMAGE" ext-proc --listen=127.0.0.1:9003 --mode=block >/dev/null
   for _ in $(seq 60); do
-    if docker logs "$NAME-memlimit" 2>&1 | grep -qF '"msg":"inkwall-engine ext-proc started"'; then
+    if docker logs "$NAME-memlimit" 2>&1 | grep -F '"msg":"inkwall-engine ext-proc started"' >/dev/null; then
       docker logs "$NAME-memlimit" 2>&1 | grep -F '"msg":"Go memory limit set"' || echo none
       return
     fi
