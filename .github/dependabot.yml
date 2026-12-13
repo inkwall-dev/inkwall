@@ -45,13 +45,13 @@ updates:
   # default branch only; a patch release takes these.
   - package-ecosystem: gomod
     directories: ["/"]
-    target-branch: release-0.4
+    target-branch: release-0.7
     schedule: {interval: weekly}
     commit-message: {prefix: build, include: scope}
     ignore:
       - dependency-name: "*"
         update-types: [version-update:semver-major, version-update:semver-minor]
-    groups: {release-0.4-go: {patterns: ["*"]}}
+    groups: {release-0.7-go: {patterns: ["*"]}}
   - package-ecosystem: gomod
     directories: ["/"]
     target-branch: release-0.6
@@ -72,13 +72,13 @@ updates:
     groups: {release-0.5-go: {patterns: ["*"]}}
   - package-ecosystem: docker
     directory: /
-    target-branch: release-0.4
+    target-branch: release-0.7
     schedule: {interval: weekly}
     commit-message: {prefix: build, include: scope}
     ignore:
       - dependency-name: "*"
         update-types: [version-update:semver-major, version-update:semver-minor]
-    groups: {release-0.4-images: {patterns: ["*"]}}
+    groups: {release-0.7-images: {patterns: ["*"]}}
   - package-ecosystem: docker
     directory: /
     target-branch: release-0.6
