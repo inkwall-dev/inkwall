@@ -5,7 +5,8 @@
 # Compares the Go benchmarks of the working tree against a base revision
 # (0001 §8, micro benchmarks) and fails on a significant regression.
 #
-#   hack/bench/compare.sh [BASE_REF]      (default origin/main)
+#   hack/bench/compare.sh [BASE_REF]      (default origin/main; a tag is used as is,
+#                                          a branch from the commit HEAD forked at)
 #
 # Both sides are compiled once, with -trimpath so that the same source gives
 # the same binary on both. A package whose test binary and testdata/ are
@@ -52,7 +53,14 @@ rm -rf "$OUT/recheck"
 rm -f "$OUT"/{base,head}.txt "$OUT"/benchstat.{txt,csv} "$OUT"/{flagged,gate,skipped,compared,new}.txt "$OUT/summary.md"
 
 summary=$OUT/summary.md
-base=$(git merge-base HEAD "$BASE_REF")
+# A tag names the exact revision to compare with (a patch tag is on its release
+# branch, so its merge-base with HEAD is an older commit); a branch is compared
+# from the point HEAD forked from it.
+if git rev-parse -q --verify "refs/tags/$BASE_REF^{commit}" >/dev/null; then
+  base=$(git rev-parse "refs/tags/$BASE_REF^{commit}")
+else
+  base=$(git merge-base HEAD "$BASE_REF")
+fi
 echo "== base $(git log -1 --format='%h %s' "$base")"
 echo "== head working tree ($(git log -1 --format=%h HEAD))"
 {
