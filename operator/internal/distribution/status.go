@@ -821,17 +821,12 @@ func geoEnforced(named bool, engines []Engine) (bool, string) {
 	if !named {
 		return false, "no country database: set InkwallConfig spec.geo.database (geo is skipped until then)"
 	}
-	var first *Engine
-	n := 0
+	// No counts, as Enforced's messages: engines coming and going don't
+	// rewrite the status.
 	for i := range engines {
 		if engines[i].GeoTable == "" {
-			if n++; first == nil {
-				first = &engines[i]
-			}
+			return false, fmt.Sprintf("some engines have no country table (first: %s)", engineName(engines[i]))
 		}
-	}
-	if n > 0 {
-		return false, fmt.Sprintf("%d of %d engines have no country table (first: %s)", n, len(engines), engineName(*first))
 	}
 	return true, ""
 }

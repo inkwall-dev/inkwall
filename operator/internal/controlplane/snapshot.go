@@ -341,5 +341,5 @@ func storePolicyVersion(ctx context.Context, c client.Client, namespace string, 
 }
 
 // defaultApplyBackoff retries a failed write for about 15 s before the
-// stream is dropped.
-var defaultApplyBackoff = wait.Backoff{Duration: 500 * time.Millisecond, Factor: 2, Jitter: 0.1, Steps: 5}
+// stream is dropped: six tries, 0.5 + 1 + 2 + 4 + 8 s apart.
+var defaultApplyBackoff = wait.Backoff{Duration: 500 * time.Millisecond, Factor: 2, Jitter: 0.1, Steps: 6}
