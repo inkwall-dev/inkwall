@@ -2396,15 +2396,13 @@ func reserveSingleTenant(t *testing.T, f *fitCluster) {
 func reserveFirstBundle(t *testing.T, f *fitCluster) {
 	{
 		f.reserve(nil)
-		// 95% of the limit: the first 18 measured, the last sized to the
-		// rest (a first bundle can't be topped up: review 8, B).
+		// 95% of the limit: each namespace aimed at an even share of what
+		// is left, measured (a first bundle can't be topped up: review 8,
+		// B), so that noiseFor's error can't make the last share negative.
 		total := 0
 		for i := range 19 {
 			ns := fmt.Sprintf("t%02d", i)
-			rules := noiseFor(t, f.lim.gz*5/100)
-			if i == 18 {
-				rules = noiseFor(t, f.lim.gz*95/100-total)
-			}
+			rules := noiseFor(t, max(1, (f.lim.gz*95/100-total)/(19-i)))
 			total += gzSize(&bundlev1.RuleSet{Source: &bundlev1.RuleSet_Seclang{Seclang: rules}})
 			f.ruleSet(ns, "rs", rules)
 			f.tenant(ns, "web", "rs")

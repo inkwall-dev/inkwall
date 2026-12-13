@@ -304,6 +304,13 @@ If Argo CD or Flux installs the chart, change the chart version in Git instead: 
 - **The `geoipupdate` image is v8.0.0** (`geo.geoipupdate.image`, was v7.1.1), pinned by digest.
   Nothing changes unless `geo.geoipupdate.enabled`; with `--reuse-values`, the release keeps its
   `image` value, so set it to take v8.
+- **A new operator leader doesn't forget engines that haven't reconnected.** A replica that stops
+  now marks its engine report `stoppedAt` instead of deleting it, and the leader keeps the engines
+  it holds back while they are away in the `inkwall-held-engines` ConfigMap. Before, after a
+  rollout of the operator, an engine still on its reconnect backoff (raw Envoy, the standalone
+  proxy) didn't hold an edited policy back, which could be `Enforced` before that engine ran it.
+  The leader deletes stopped reports a few minutes later. During the upgrade to 0.7.0 itself, the
+  0.6.x replicas still delete their reports, so this holds from the next rollout on.
 - **New RBAC** with your own ClusterRoles (the chart's grant them): `update` on
   `wafiplists/status`, and for the HAProxy controller 3.4 `get` on `ingress.v3.haproxy.org`
   `globals` and on Services ([HAProxy](haproxy.md#controller-releases)).

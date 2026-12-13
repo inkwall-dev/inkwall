@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	wafv1alpha1 "github.com/inkwall-dev/inkwall/operator/api/v1alpha1"
+	"github.com/inkwall-dev/inkwall/operator/internal/distribution"
 	"github.com/inkwall-dev/inkwall/operator/internal/injection"
 	"github.com/inkwall-dev/inkwall/operator/internal/wiring"
 )
@@ -101,7 +102,12 @@ func testUninstall(ctx context.Context, t *testing.T, c client.Client, stop func
 		Labels: map[string]string{"app.kubernetes.io/managed-by": "inkwall-operator"},
 	}}
 	users := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: injection.TrustConfigMap}}
-	for _, cm := range []*corev1.ConfigMap{operators, users} {
+	// The engines the leader held back while they were away.
+	heldEngines := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "default", Name: distribution.HeldEnginesName,
+		Labels: map[string]string{"app.kubernetes.io/managed-by": "inkwall-operator"},
+	}}
+	for _, cm := range []*corev1.ConfigMap{operators, users, heldEngines} {
 		if err := c.Create(ctx, cm); err != nil {
 			t.Fatal(err)
 		}
