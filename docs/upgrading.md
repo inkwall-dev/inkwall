@@ -1,6 +1,6 @@
 # Upgrading
 
-This guide upgrades an Inkwall installation from 0.5.x to 0.6.0, from 0.4.x to 0.5.0, from 0.4.0 to 0.4.1, from 0.3.x to 0.4.0, from 0.3.0 to 0.3.1, from 0.2.x (0.2.0 to 0.2.3) to
+This guide upgrades an Inkwall installation from 0.6.x to 0.6.5, from 0.5.x to 0.6.0, from 0.4.x to 0.5.0, from 0.4.0 to 0.4.1, from 0.3.x to 0.4.0, from 0.3.0 to 0.3.1, from 0.2.x (0.2.0 to 0.2.3) to
 0.3.0, and from 0.1.x (0.1.0 to 0.1.5) to 0.2.2, and lists what changes on the way. 0.2.3, the
 latest 0.2 release, is a security patch of 0.2.2: upgrade to it as to 0.2.2, then remove rules
 that use `@inspectFile` or `@rbl`, which no longer match
@@ -9,6 +9,7 @@ From 0.1.x, upgrade to 0.2.3 (or 0.2.2) first, then to 0.3.0.
 
 ## Contents
 
+- [From 0.6.x to 0.6.5](#from-06x-to-065)
 - [From 0.5.x to 0.6.0](#from-05x-to-060)
 - [From 0.4.x to 0.5.0](#from-04x-to-050)
 - [From 0.4.0 to 0.4.1](#from-040-to-041)
@@ -34,6 +35,18 @@ From 0.1.x, upgrade to 0.2.3 (or 0.2.2) first, then to 0.3.0.
   - [Upgrading the chart](#upgrading-the-chart)
   - [Checking it worked](#checking-it-worked)
   - [Rolling back](#rolling-back)
+
+## From 0.6.x to 0.6.5
+
+0.6.5 is a patch release: upgrade the chart as for 0.6.0. What changes by itself:
+
+- **A new operator leader doesn't forget engines that haven't reconnected.** A replica that stops
+  now marks its engine report `stoppedAt` instead of deleting it, and the leader keeps the engines
+  it holds back while they are away in the `inkwall-held-engines` ConfigMap. Before, after a
+  rollout of the operator, an engine still on its reconnect backoff (raw Envoy, the standalone
+  proxy) didn't hold an edited policy back, which could be `Enforced` before that engine ran it.
+  The leader deletes stopped reports a few minutes later. During the upgrade to 0.6.5 itself, the
+  older replicas still delete their reports, so this holds from the next rollout on.
 
 ## From 0.5.x to 0.6.0
 

@@ -6,6 +6,7 @@ package distribution
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	wafv1alpha1 "github.com/inkwall-dev/inkwall/operator/api/v1alpha1"
+	"github.com/inkwall-dev/inkwall/operator/enginereport"
 )
 
 // Reasons of the Enforced condition.
@@ -322,9 +324,27 @@ type Reporter struct {
 
 	lastConfigWrite time.Time
 	// seen: the engines reported, by engineKey, as last reported, and when.
-	// The first report takes them from the reports of the last Stale+Gone:
-	// a new leader doesn't know the engines that were on the old one.
+	// The first report takes them from the reports (seed): a new leader
+	// doesn't know the engines that were on the old one.
 	seen map[string]seenEngine
+	// held: the engines disconnected holds back, as of the last report;
+	// heldData: as last written to HeldEnginesName (keepHeld).
+	held      []heldEngine
+	heldData  string
+	heldKept  bool
+	lastPrune time.Time
+}
+
+// HeldEnginesName is the ConfigMap in which the leader keeps the engines
+// that hold policies back while they are away (Reporter.disconnected), so
+// that the next leader holds them back too: no replica's report lists them
+// any more. It has no report label: they aren't connected.
+const HeldEnginesName = "inkwall-held-engines"
+
+// heldEngine is an engine in HeldEnginesName: as last reported, and when.
+type heldEngine struct {
+	Engine   Engine    `json:"engine"`
+	LastSeen time.Time `json:"lastSeen"`
 }
 
 type seenEngine struct {
@@ -350,14 +370,11 @@ func (r *Reporter) now() time.Time {
 func (r *Reporter) disconnected(ctx context.Context, engines []Engine, served servedView, now time.Time) ([]Engine, error) {
 	gone := cmp.Or(r.Gone, DefaultGone)
 	if r.seen == nil {
-		recent, _, err := ReadEngines(ctx, r.Reader, r.Namespace, r.Stale+gone, now)
+		seen, err := r.seed(ctx, served, gone, now)
 		if err != nil {
 			return nil, err
 		}
-		r.seen = map[string]seenEngine{}
-		for _, e := range recent {
-			r.seen[engineKey(e)] = seenEngine{engine: e, at: now, managed: served.integration[enginePod(e)] != ""}
-		}
+		r.seen = seen
 	}
 	connected := make(map[string]bool, len(engines))
 	for _, e := range engines {
@@ -367,6 +384,7 @@ func (r *Reporter) disconnected(ctx context.Context, engines []Engine, served se
 		r.seen[k] = seenEngine{engine: e, at: now, managed: managed}
 	}
 	var out []Engine
+	r.held = r.held[:0]
 	for k, s := range r.seen {
 		switch {
 		case connected[k]:
@@ -376,6 +394,7 @@ func (r *Reporter) disconnected(ctx context.Context, engines []Engine, served se
 				delete(r.seen, k)
 			} else if !s.managed {
 				out = append(out, s.engine)
+				r.held = append(r.held, heldEngine{Engine: s.engine, LastSeen: s.at})
 			}
 		default:
 			if r.podGone(ctx, s.engine) {
@@ -383,9 +402,140 @@ func (r *Reporter) disconnected(ctx context.Context, engines []Engine, served se
 				continue
 			}
 			out = append(out, s.engine)
+			r.held = append(r.held, heldEngine{Engine: s.engine, LastSeen: s.at})
 		}
 	}
 	return out, nil
+}
+
+// seed returns what a new leader knows of the engines: those the previous
+// leader held back (keepHeld), those on replicas that stopped, however long
+// ago (Publisher.stop, #922: after a rollout, no live report lists the engines
+// that haven't reconnected yet), and those reported within the last
+// Stale+Gone. Of an engine listed more than once, the newest counts; one
+// connected now is seen now. The pods of those that aren't connected tell
+// whether they still hold policies back, or Gone does.
+func (r *Reporter) seed(ctx context.Context, served servedView, gone time.Duration, now time.Time) (map[string]seenEngine, error) {
+	seen := map[string]seenEngine{}
+	add := func(e Engine, at time.Time) {
+		k := engineKey(e)
+		if old, ok := seen[k]; ok && old.at.After(at) {
+			return
+		}
+		seen[k] = seenEngine{engine: e, at: at, managed: served.integration[enginePod(e)] != ""}
+	}
+	held, err := r.readHeld(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		add(h.Engine, h.LastSeen)
+	}
+	stopped, err := enginereport.ReadStopped(ctx, r.Reader, r.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range stopped {
+		for _, e := range fromReport(s.Engines) {
+			add(e, s.At)
+		}
+	}
+	recent, _, err := ReadEngines(ctx, r.Reader, r.Namespace, r.Stale+gone, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range recent {
+		add(e, now)
+	}
+	return seen, nil
+}
+
+// readHeld reads the engines the previous leader held back; none if it
+// kept none, or they can't be read (a leader before 0.6.5 keeps none).
+func (r *Reporter) readHeld(ctx context.Context) ([]heldEngine, error) {
+	var cm corev1.ConfigMap
+	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: HeldEnginesName}, &cm)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var held []heldEngine
+	if err := json.Unmarshal([]byte(cm.Data[enginesKey]), &held); err != nil {
+		return nil, nil
+	}
+	return held, nil
+}
+
+// keepHeld writes the engines held back to HeldEnginesName when they
+// changed. An engine's record doesn't change while it is away, so this is
+// written when one goes away or stops holding back, not at every report.
+func (r *Reporter) keepHeld(ctx context.Context) error {
+	held := slices.Clone(r.held)
+	slices.SortFunc(held, func(a, b heldEngine) int { return strings.Compare(engineKey(a.Engine), engineKey(b.Engine)) })
+	data, left, err := encodeList(held, maxReport)
+	if err != nil {
+		return err
+	}
+	if r.heldKept && string(data) == r.heldData {
+		return nil
+	}
+	if left > 0 {
+		log.FromContext(ctx).Info("too many engines held back to keep them all for the next leader", "engines", len(held), "leftOut", left)
+	}
+	var cm corev1.ConfigMap
+	key := types.NamespacedName{Namespace: r.Namespace, Name: HeldEnginesName}
+	err = r.Reader.Get(ctx, key, &cm)
+	switch {
+	case apierrors.IsNotFound(err) && len(held) == 0:
+	case apierrors.IsNotFound(err):
+		cm = corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name,
+				Labels: map[string]string{"app.kubernetes.io/managed-by": "inkwall-operator"}},
+			Data: map[string]string{enginesKey: string(data)},
+		}
+		err = r.Client.Create(ctx, &cm)
+	case err == nil:
+		cm.Data = map[string]string{enginesKey: string(data)}
+		err = r.Client.Update(ctx, &cm)
+	}
+	if err != nil {
+		return err
+	}
+	r.heldData, r.heldKept = string(data), true
+	return nil
+}
+
+// pruneEvery is how often the leader looks for stopped reports to delete.
+const pruneEvery = time.Minute
+
+// prune deletes the reports of replicas that stopped over Stale+Gone ago:
+// their engines reconnected by then, or this leader holds them back and
+// keeps them (keepHeld), which it must have done first. It keeps the
+// reports few through rollouts.
+func (r *Reporter) prune(ctx context.Context, now time.Time) error {
+	if now.Sub(r.lastPrune) < pruneEvery {
+		return nil
+	}
+	stopped, err := enginereport.ReadStopped(ctx, r.Reader, r.Namespace)
+	if err != nil {
+		return err
+	}
+	after := r.Stale + cmp.Or(r.Gone, DefaultGone)
+	for _, s := range stopped {
+		if now.Sub(s.At) <= after {
+			continue
+		}
+		// Not if a replica of the same name has written it since.
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: s.Name}}
+		err := r.Client.Delete(ctx, cm, client.Preconditions{ResourceVersion: &s.ResourceVersion})
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	r.lastPrune = now
+	return nil
 }
 
 // podGone tells that a disconnected engine's pod was deleted (or is being
@@ -441,9 +591,16 @@ func (r *Reporter) report(ctx context.Context) error {
 		return err
 	}
 	served := r.Served.view()
-	disconnected, err := r.disconnected(ctx, engines, served, r.now())
+	now := r.now()
+	disconnected, err := r.disconnected(ctx, engines, served, now)
 	if err != nil {
 		return err
+	}
+	// Neither stops the policies' status: kept at the next report.
+	if err := r.keepHeld(ctx); err != nil {
+		log.FromContext(ctx).Error(err, "can't keep the engines held back for the next leader")
+	} else if err := r.prune(ctx, now); err != nil {
+		log.FromContext(ctx).Error(err, "can't delete the reports of replicas that stopped")
 	}
 	var policies wafv1alpha1.WAFPolicyList
 	if err := r.Client.List(ctx, &policies, client.UnsafeDisableDeepCopy); err != nil {
