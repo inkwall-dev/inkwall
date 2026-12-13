@@ -54,7 +54,6 @@ if is_v34 "$HAPROXY_IMAGE_TAG"; then v34=true; fi
 started_v34=$v34
 BACKEND=backends.ingress.v3.haproxy.org/inkwall-waf-app
 GLOBAL=inkwall-e2e-global
-HAPROXY_REPO=https://haproxytech.github.io/helm-charts
 CLASS=haproxy-e2e
 HOST=haproxy.e2e.example.com
 OPEN_HOST=open.haproxy.e2e.example.com
@@ -67,6 +66,7 @@ SQLI='/?id=1%27%20OR%20%271%27%3D%271'
 # eventually retries for up to 3 minutes.
 EVENTUALLY_TRIES=360
 . hack/kind/lib.sh
+. hack/kind/proxies.sh
 
 if ! "${KUBECTL[@]}" -n "$OPERATOR_NS" get deployment/inkwall-operator >/dev/null 2>&1; then
   echo "the operator is not installed: run make kind-operator first" >&2
@@ -144,10 +144,7 @@ spec:
 YAML
 "${KUBECTL[@]}" -n "$NS" rollout status deployment/app --timeout=120s >/dev/null
 haproxy_installed=true
-"${HELM[@]}" upgrade --install haproxy kubernetes-ingress --repo "$HAPROXY_REPO" --version "$HAPROXY_CHART_VERSION" \
-  --namespace "$NS" --set controller.image.tag="$HAPROXY_IMAGE_TAG" --set controller.replicaCount=2 \
-  --set controller.ingressClass="$CLASS" --set controller.ingressClassResource.name="$CLASS" \
-  --set controller.service.type=ClusterIP --wait --timeout 5m >/dev/null
+haproxy_install "$NS" "$CLASS" "$HAPROXY_IMAGE_TAG"
 ok "the controller is installed"
 
 user_ingress() { "${KUBECTL[@]}" -n "$NS" get ingress app -o jsonpath='{.metadata.annotations}'; }
