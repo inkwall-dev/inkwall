@@ -179,6 +179,25 @@ fi
   --namespace "$OPERATOR_NS" --create-namespace --wait --timeout 5m >/dev/null
 "${KUBECTL[@]}" -n "$OPERATOR_NS" rollout status deployment/inkwall-operator --timeout=180s >/dev/null
 ok "chart $FROM_VERSION installed"
+# The Pod webhook fails open: a Traefik pod created before it answers
+# starts without the engine (PendingRestart) and Traefik then answers 500.
+# Ready replicas aren't enough (seen once, #947): wait until a dry-run
+# Traefik pod in its namespace gets the engine.
+"${KUBECTL[@]}" create namespace "$TRAEFIK_NS" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
+webhook_injects() {
+  "${KUBECTL[@]}" -n "$TRAEFIK_NS" create --dry-run=server -o jsonpath='{.spec.initContainers[?(@.name=="inkwall-engine")].image}' -f - <<YAML | grep -q .
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: webhook-check-
+  labels: {app.kubernetes.io/name: traefik}
+spec:
+  containers:
+    - name: traefik
+      image: traefik
+YAML
+}
+eventually "the Pod webhook injects the engine into Traefik's namespace" webhook_injects
 
 # Traefik, then the app behind it: an Ingress and an IngressRoute, each
 # with a Middleware of the user's, which must outlive Inkwall's wiring.
