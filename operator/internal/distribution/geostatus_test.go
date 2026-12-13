@@ -40,7 +40,7 @@ func TestGeoEnforced(t *testing.T) {
 	}{
 		{"no table named", false, []Engine{held}, metav1.ConditionFalse, ReasonGeoDatabaseUnavailable, "set InkwallConfig spec.geo.database"},
 		{"every engine holds one", true, []Engine{held}, metav1.ConditionTrue, ReasonEnforced, ""},
-		{"an engine holds none", true, []Engine{held, none}, metav1.ConditionFalse, ReasonGeoDatabaseUnavailable, "1 of 2 engines have no country table (first: shop/traefik-2)"},
+		{"an engine holds none", true, []Engine{held, none}, metav1.ConditionFalse, ReasonGeoDatabaseUnavailable, "some engines have no country table (first: shop/traefik-2)"},
 		{"an old engine", true, []Engine{held, old}, metav1.ConditionFalse, ReasonEnginesOutdated, "spec.geo"},
 	} {
 		conds, _ := enforcedConditions(p, false, 3, false, tc.named, tc.engines, nil, 0, 0)
@@ -48,6 +48,18 @@ func TestGeoEnforced(t *testing.T) {
 		if c.Status != tc.status || c.Reason != tc.reason || !strings.Contains(c.Message, tc.message) {
 			t.Errorf("%s: %s %s %q", tc.name, c.Status, c.Reason, c.Message)
 		}
+	}
+	// Engines connecting don't rewrite the message (#943): it counts none.
+	message := func(engines ...Engine) string {
+		conds, _ := enforcedConditions(p, false, 3, false, true, engines, nil, 0, 0)
+		return meta.FindStatusCondition(conds, wafv1alpha1.ConditionEnforced).Message
+	}
+	none2 := none
+	none2.ID, none2.PodName = "d", "traefik-3"
+	held2 := held
+	held2.ID = "e"
+	if a, b := message(held, none), message(held, none, none2, held2); a != b {
+		t.Errorf("the message changed as engines connected: %q, then %q", a, b)
 	}
 	// Without spec.geo, a table or not changes nothing.
 	plain := p.DeepCopy()
