@@ -491,3 +491,26 @@ func TestReporterConfigStatus(t *testing.T) {
 		t.Error("unchanged engine counts written again")
 	}
 }
+
+// With no engine held back and no ConfigMap to keep them in, keepHeld has
+// nothing to do: no error (which skipped prune and logged on every report)
+// and no ConfigMap (#964).
+func TestKeepHeldNothingHeld(t *testing.T) {
+	ctx := context.Background()
+	s := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(s)
+	c := fake.NewClientBuilder().WithScheme(s).Build()
+	r := &Reporter{Client: c, Reader: c, Namespace: "inkwall-system", Stale: time.Minute, Store: NewStore()}
+	for i := range 2 {
+		if err := r.keepHeld(ctx); err != nil {
+			t.Fatalf("keepHeld #%d: %v", i+1, err)
+		}
+	}
+	var cms corev1.ConfigMapList
+	if err := c.List(ctx, &cms); err != nil {
+		t.Fatal(err)
+	}
+	if len(cms.Items) != 0 {
+		t.Errorf("%d ConfigMaps, want none", len(cms.Items))
+	}
+}
