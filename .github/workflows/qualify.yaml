@@ -102,7 +102,7 @@ jobs:
             }
             # Testing published images needs the ref's Makefile to know
             # IMAGES (0.5.0 and later).
-            if [ -n "$IMAGES" ] && ! git show "$c:Makefile" | grep -q '^IMAGES'; then
+            if [ -n "$IMAGES" ] && ! grep -q '^IMAGES' <<<"$(git show "$c:Makefile")"; then
               echo "$r predates qualifying published images (its Makefile has no IMAGES): give a later ref" >&2
               exit 1
             fi

@@ -103,7 +103,7 @@ ws_is() {
 }
 # logged PATH TEXT: the engine logged a security event for PATH with TEXT.
 logged() {
-  docker logs "$NAME-engine" 2>/dev/null | grep '"security event"' | grep -F "\"path\":\"$1\"" | grep -qF "$2"
+  docker logs "$NAME-engine" 2>/dev/null | grep '"security event"' | grep -F "\"path\":\"$1\"" | grep -F "$2" >/dev/null
 }
 
 echo "== block mode, --websocket-messages inspect"
@@ -130,7 +130,7 @@ check "and not logged" bash -c "! docker logs $NAME-engine 2>/dev/null | grep -F
 LEAK_TEXT='SQL syntax'
 http_is() { [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: app.example.com' "http://127.0.0.1:$PORT$2") == "$1" ]]; }
 body() { curl -s -H 'Host: app.example.com' "http://127.0.0.1:$PORT$1" || true; }
-leak_gone() { ! body /leak | grep -qF "$LEAK_TEXT"; }
+leak_gone() { ! body /leak | grep -F "$LEAK_TEXT" >/dev/null; }
 sse() { curl -sN --max-time 10 -H 'Host: app.example.com' "http://127.0.0.1:$PORT$1" || true; }
 stream_whole() { [[ $(sse "$1") == "$2" ]]; }
 stream_cut() {

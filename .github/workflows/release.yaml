@@ -410,7 +410,7 @@ jobs:
           cosign verify "$REGISTRY/charts/inkwall:$VERSION" --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" >/dev/null
           mkdir chart
           helm pull "oci://$REGISTRY/charts/inkwall" --version "$VERSION" --destination chart
-          helm show chart "chart/inkwall-$VERSION.tgz" | grep -qE "^appVersion: \"?$VERSION\"?$"
+          grep -qE "^appVersion: \"?$VERSION\"?$" <<<"$(helm show chart "chart/inkwall-$VERSION.tgz")"
           echo "chart $VERSION: signed, pulls, appVersion $VERSION" >> "$GITHUB_STEP_SUMMARY"
       - name: binaries
         env:
@@ -426,7 +426,7 @@ jobs:
           # --source-ref pins the tag; an older gh without it gets the same
           # check from the certificate's exact identity.
           signer=(--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" --source-ref "$GITHUB_REF")
-          if ! gh attestation verify --help | grep -q -- --source-ref; then
+          if ! grep -q -- --source-ref <<<"$(gh attestation verify --help)"; then
             signer=(--cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF")
           fi
           gh attestation verify "$archive" -R "$GITHUB_REPOSITORY" "${signer[@]}"

@@ -723,7 +723,7 @@ limited() {
 }
 limit_event() {
   "${KUBECTL[@]}" -n "$TRAEFIK_NS" logs deployment/traefik-e2e -c inkwall-engine |
-    grep -F '"msg":"security event"' | grep -F '"reason":"rate-limit"' | grep -F "\"client_ip\":\"$1\"" | grep -qF "\"action\":\"$2\""
+    grep -F '"msg":"security event"' | grep -F '"reason":"rate-limit"' | grep -F "\"client_ip\":\"$1\"" | grep -F "\"action\":\"$2\"" >/dev/null
 }
 rl_id=e2e-rl-$RANDOM
 "${KUBECTL[@]}" -n "$NS" patch wafpolicy web --type merge \
@@ -771,7 +771,7 @@ geo_table() { "${KUBECTL[@]}" get inkwallconfig default -o jsonpath='{.status.ge
 geo_event() {
   "${KUBECTL[@]}" -n "$TRAEFIK_NS" logs deployment/traefik-e2e -c inkwall-engine |
     grep -F '"msg":"security event"' | grep -F '"reason":"geo-deny"' | grep -F "\"client_ip\":\"$1\"" |
-    grep -F "\"country\":\"$2\"" | grep -qF "\"action\":\"$3\""
+    grep -F "\"country\":\"$2\"" | grep -F "\"action\":\"$3\"" >/dev/null
 }
 engine_restarts() {
   "${KUBECTL[@]}" -n "$TRAEFIK_NS" get pods -l app.kubernetes.io/name=traefik -o jsonpath='{range .items[*]}{.status.initContainerStatuses[?(@.name=="inkwall-engine")].restartCount}{.status.containerStatuses[?(@.name=="inkwall-engine")].restartCount}{" "}{end}'
@@ -1462,7 +1462,7 @@ send_snapshot() {
   cat >"$snap"
   "${KUBECTL[@]}" create --raw "/api/v1/namespaces/$CP_NS/services/stub:admin/proxy/snapshot?version=$1" -f "$snap" >/dev/null
 }
-acked() { stub_stats | grep -Eq "\"acks\":\[([0-9]+,)*$1[],]"; }
+acked() { stub_stats | grep -E "\"acks\":\[([0-9]+,)*$1[],]" >/dev/null; }
 nacked() { stub_stats | grep "\"$1: " >/dev/null; }
 # The policy denies an IP list the snapshot carries too (#577): a
 # documentation prefix, so the test's requests aren't in it.
