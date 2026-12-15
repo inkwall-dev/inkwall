@@ -102,14 +102,12 @@ func TestStreamedResponses(t *testing.T) {
 // new one gets the failure mode; ended, its share is given back.
 func TestStreamsAreBounded(t *testing.T) {
 	release := make(chan struct{})
-	started := make(chan struct{}, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "data: one\n\n")
 		w.(http.Flusher).Flush()
 		if r.URL.Path == "/long" {
-			started <- struct{}{}
 			<-release
 		}
 	}))
@@ -117,10 +115,14 @@ func TestStreamsAreBounded(t *testing.T) {
 	h := newResponseHandler(t, pipeline.ModeBlock, inspectStreams(64), up, io.Discard, 65)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	done := make(chan struct{})
+	// held: the long stream's client has its response, which the proxy
+	// sends only once it holds the stream's share (inspectStream). Not when
+	// the upstream has written it: the share may not be taken yet.
+	done, held := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		resp, err := http.Get(srv.URL + "/long")
+		close(held)
 		if err != nil {
 			t.Error(err)
 			return
@@ -128,7 +130,7 @@ func TestStreamsAreBounded(t *testing.T) {
 		_, _ = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 	}()
-	<-started
+	<-held
 	// Errorf, not Fatalf: the long stream must still be released.
 	if resp, err := http.Get(srv.URL + "/short"); err != nil {
 		t.Errorf("a stream past the bound: %v", err)
