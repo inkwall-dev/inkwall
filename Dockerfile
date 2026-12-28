@@ -7,7 +7,7 @@
 #   docker build --target operator -t inkwall-operator .
 
 # Base images are pinned by digest (tag@sha256:…), bumped by Dependabot.
-FROM --platform=$BUILDPLATFORM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG TARGETOS TARGETARCH
 # The release version (without "v") and commit, stamped into the binaries:
 # the build context has no .git for Go to read the commit from.
